@@ -25,6 +25,7 @@ Next.js (App Router) + TypeScript + Tailwind CSS。Vercelにデプロイし、Se
 | `APP_PASSWORD` | このツールにアクセスするための合言葉（ログイン画面で入力） |
 | `IG_USER_ID` | 投稿先のInstagramビジネスアカウントのユーザーID |
 | `IG_ACCESS_TOKEN` | Instagram長期アクセストークンの初期値（以後は自動リフレッシュされた値を優先使用） |
+| `IG_GRAPH_VERSION` | （任意）Instagram APIのバージョン。未設定なら`v23.0`。Metaが該当バージョンを廃止して投稿が失敗するようになったら、ここに新しいバージョンを入れて対応する |
 | `CRON_SECRET` | `/api/refresh-token`・`/api/auto-draft` をVercel Cron以外から叩けないようにするための共有シークレット |
 | `BLOB_READ_WRITE_TOKEN` | Vercel BlobをStorageタブで有効化すると自動で追加される（手動設定不要） |
 | `RESEND_API_KEY` | 写真プールの自動下書き完成メールを送るための[Resend](https://resend.com)のAPIキー（無料枠あり） |
@@ -32,22 +33,35 @@ Next.js (App Router) + TypeScript + Tailwind CSS。Vercelにデプロイし、Se
 | `NOTIFY_EMAIL` | 下書き完成・スキップ通知の送り先（お店のオーナーのメールアドレス） |
 
 ## Instagramアクセストークンの発行手順とつまずきやすいポイント
-今回「Meta開発者アプリでのトークン発行がうまくいかない」という状態から始めているため、以下を順に確認する。
+
+**このアプリは「Instagram API with Instagram Login」方式を前提にしている。**
+Instagramアカウント単体で連携でき、Facebookページを介する必要がない方式で、APIのホストは
+`graph.instagram.com`（`lib/instagram.ts`・`app/api/refresh-token/route.ts` の両方）。
+Facebookログイン方式（`graph.facebook.com`）とはトークンに互換性がないため、**両者を混ぜないこと**。
+
+発行手順の概要:
+
+1. developers.facebook.com →「マイアプリ」→「アプリを作成」
+2. ユースケースでInstagram関連（Instagramアカウントの管理／投稿の公開）を選ぶ
+3. 左メニューの「Instagram」→「APIセットアップ（Instagramビジネスログイン）」を開く
+4. 「Instagramアカウントを追加」で対象のプロアカウントを連携・承認する
+5. 同じ画面の「アクセストークンを生成」でトークンを発行し、表示される**Instagram User ID**と
+   あわせて控える。この2つがそのまま `IG_USER_ID` / `IG_ACCESS_TOKEN` になる
+
+うまくいかないときの確認ポイント:
 
 1. **Instagramアカウントの種類**: 対象アカウントが「ビジネス」または「クリエイター」アカウントになっているか
    （個人アカウントのままだとAPI連携できない）
-2. **Facebookページとの連携**: そのInstagramアカウントが、自分が管理者権限を持つFacebookページに
-   正しく紐付いているか（Instagram側の設定＞アカウントセンターで確認）
-3. **Meta開発者アプリの製品追加**: developers.facebook.com のアプリ管理画面で、製品一覧に
-   「Instagram」（Instagram API with Instagram Login、または旧来のInstagram Graph API）が
-   追加されているか。追加されていないとトークン発行画面自体が出ない・機能しないことが多い
-4. **開発モードとテスターアカウント**: アプリが「開発」モードのままの場合、対象のInstagramアカウントを
+2. **Meta開発者アプリの製品追加**: アプリ管理画面の製品一覧に「Instagram」が追加されているか。
+   追加されていないとトークン発行画面自体が出ない・機能しないことが多い
+3. **開発モードとテスターアカウント**: アプリが「開発」モードのままの場合、対象のInstagramアカウントを
    そのアプリの「ロール＞テスター」に追加し、Instagram側で招待を承認する必要がある
-   （本番公開＝Live化には審査が必要なため、まずは開発モード＋テスター登録で動作確認するのが早い）
-5. **短命トークン→長期トークンへの交換**: 発行される最初のトークンは有効期限が短い。
-   `grant_type=ig_refresh_token` 等で長期トークン（約60日）に交換するステップを踏んでいるか
-6. **権限（スコープ）**: 投稿に必要な `instagram_business_content_publish` 等の権限が許可リストに
-   含まれているか
+   （自分が保有するアカウントへの投稿だけならApp Reviewなしでも動かせる）
+4. **権限（スコープ）**: 投稿に必要な `instagram_business_basic` / `instagram_business_content_publish`
+   が許可されているか
+5. **新規Facebookアカウント特有の制限**: 作りたてのFacebookアカウントだと「普段使用していないデバイス」
+   として弾かれることがある。これはアカウントの利用実績が増えると解消するため、しばらく通常利用してから
+   再挑戦する
 
 上記を一つずつ潰しても発行できない場合は、実際に出ているエラーメッセージ・エラーコードを控えて
 相談すること（エラー文言が分かれば原因を特定しやすい）。

@@ -2,7 +2,12 @@
 // 手動投稿（/api/publish）と自動下書きからの投稿承認（/api/draft/[token]/publish）の
 // 両方から使う
 
-const GRAPH_VERSION = "v21.0";
+// 「Instagram API with Instagram Login」方式を使うため、ホストは graph.instagram.com。
+// （graph.facebook.com はFacebookログイン方式用で、トークンに互換性がない。
+//   /api/refresh-token も graph.instagram.com を使っており、こちらに揃えている）
+// APIバージョンはMetaが数年で廃止するため、環境変数 IG_GRAPH_VERSION で上書きできるようにしている
+const GRAPH_VERSION = process.env.IG_GRAPH_VERSION || "v23.0";
+const GRAPH_BASE = `https://graph.instagram.com/${GRAPH_VERSION}`;
 const POLL_INTERVAL_MS = 2000;
 const POLL_TIMEOUT_MS = 30000;
 
@@ -17,7 +22,7 @@ export async function publishToInstagram(
   caption: string,
 ): Promise<PublishOutcome> {
   try {
-    const createRes = await fetch(`https://graph.facebook.com/${GRAPH_VERSION}/${igUserId}/media`, {
+    const createRes = await fetch(`${GRAPH_BASE}/${igUserId}/media`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ image_url: imageUrl, caption, access_token: accessToken }),
@@ -36,7 +41,7 @@ export async function publishToInstagram(
       return { ok: false, stage: "publish", error: "media_not_ready" };
     }
 
-    const publishRes = await fetch(`https://graph.facebook.com/${GRAPH_VERSION}/${igUserId}/media_publish`, {
+    const publishRes = await fetch(`${GRAPH_BASE}/${igUserId}/media_publish`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ creation_id: creationId, access_token: accessToken }),
@@ -60,7 +65,7 @@ async function waitUntilReady(creationId: string, accessToken: string): Promise<
   const deadline = Date.now() + POLL_TIMEOUT_MS;
   while (Date.now() < deadline) {
     const res = await fetch(
-      `https://graph.facebook.com/${GRAPH_VERSION}/${creationId}?fields=status_code&access_token=${accessToken}`,
+      `${GRAPH_BASE}/${creationId}?fields=status_code&access_token=${accessToken}`,
     );
     const json = await res.json().catch(() => null);
     if (res.ok && json?.status_code === "FINISHED") return true;
@@ -73,7 +78,7 @@ async function waitUntilReady(creationId: string, accessToken: string): Promise<
 async function fetchPermalink(mediaId: string, accessToken: string): Promise<string | null> {
   try {
     const res = await fetch(
-      `https://graph.facebook.com/${GRAPH_VERSION}/${mediaId}?fields=permalink&access_token=${accessToken}`,
+      `${GRAPH_BASE}/${mediaId}?fields=permalink&access_token=${accessToken}`,
     );
     const json = await res.json().catch(() => null);
     return typeof json?.permalink === "string" ? json.permalink : null;
