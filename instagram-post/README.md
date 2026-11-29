@@ -26,6 +26,8 @@ Next.js (App Router) + TypeScript + Tailwind CSS。Vercelにデプロイし、Se
 | `IG_USER_ID` | 投稿先のInstagramビジネスアカウントのユーザーID |
 | `IG_ACCESS_TOKEN` | Instagram長期アクセストークンの初期値（以後は自動リフレッシュされた値を優先使用） |
 | `IG_GRAPH_VERSION` | （任意）Instagram APIのバージョン。未設定なら`v23.0`。Metaが該当バージョンを廃止して投稿が失敗するようになったら、ここに新しいバージョンを入れて対応する |
+| `IG_GRAPH_HOST` | （任意）APIのホスト。未設定なら`graph.facebook.com`。Instagramログイン方式のトークンを使う場合のみ`graph.instagram.com`を入れる。判定は`/api/ig-check`で行える |
+| `IG_TOKEN_IS_PERMANENT` | （任意）`true`にするとトークンの自動リフレッシュを無効化する。統合ログインのシステムユーザーアクセストークン（無期限）を使う場合に設定する |
 | `CRON_SECRET` | `/api/refresh-token`・`/api/auto-draft` をVercel Cron以外から叩けないようにするための共有シークレット |
 | `BLOB_READ_WRITE_TOKEN` | Vercel BlobをStorageタブで有効化すると自動で追加される（手動設定不要） |
 | `RESEND_API_KEY` | 写真プールの自動下書き完成メールを送るための[Resend](https://resend.com)のAPIキー（無料枠あり） |
@@ -34,19 +36,36 @@ Next.js (App Router) + TypeScript + Tailwind CSS。Vercelにデプロイし、Se
 
 ## Instagramアクセストークンの発行手順とつまずきやすいポイント
 
-**このアプリは「Instagram API with Instagram Login」方式を前提にしている。**
-Instagramアカウント単体で連携でき、Facebookページを介する必要がない方式で、APIのホストは
-`graph.instagram.com`（`lib/instagram.ts`・`app/api/refresh-token/route.ts` の両方）。
-Facebookログイン方式（`graph.facebook.com`）とはトークンに互換性がないため、**両者を混ぜないこと**。
+**認証方式によってAPIのホストが変わり、トークンに互換性がない。**
 
-発行手順の概要:
+| 方式 | ホスト | 備考 |
+|---|---|---|
+| 統合ログイン（システムユーザーアクセストークン） | `graph.facebook.com` | **新規アプリはこれしか選べない**。トークンは無期限 |
+| Facebookログイン方式 | `graph.facebook.com` | Facebookページ経由 |
+| Instagramログイン方式（単体連携） | `graph.instagram.com` | 新規アプリでは選択不可になった。トークンは約60日で失効 |
+
+既定は`graph.facebook.com`。合わない場合は環境変数`IG_GRAPH_HOST`で切り替える。
+**どちらが正しいかは、アプリにログインした状態で `/api/ig-check` を開けば両方のホストを実際に試して
+判定してくれる**（`recommendedHost`がそのまま`IG_GRAPH_HOST`に入れる値）。
+
+発行手順の概要（統合ログインの場合）:
 
 1. developers.facebook.com →「マイアプリ」→「アプリを作成」
-2. ユースケースでInstagram関連（Instagramアカウントの管理／投稿の公開）を選ぶ
-3. 左メニューの「Instagram」→「APIセットアップ（Instagramビジネスログイン）」を開く
-4. 「Instagramアカウントを追加」で対象のプロアカウントを連携・承認する
-5. 同じ画面の「アクセストークンを生成」でトークンを発行し、表示される**Instagram User ID**と
-   あわせて控える。この2つがそのまま `IG_USER_ID` / `IG_ACCESS_TOKEN` になる
+   （アプリ名に`instagram`・`insta`・`gram`は使えない）
+2. ユースケースで「Instagramでメッセージとコンテンツを管理」を選び、ビジネスポートフォリオに紐付ける
+3. 左メニューの「Instagram」→「API設定」を開き、「Instagram API（統合ログイン）」の設定を作成する
+4. 「リダイレクトURL」は統合ログインの必須項目なので埋めて保存する
+   （システムユーザーアクセストークン方式では実際には使われないが、空だとフォームが保存できない）
+5. 「アプリの役割」で対象のInstagramアカウントに **Instagramテスター** を割り当て、
+   Instagram側（https://www.instagram.com/accounts/manage_access/ の「テスターへのご招待」タブ）で承認する
+6. 「2. アクセストークンを生成する」にアカウントが現れるので、表示される**Instagram User ID**を控え、
+   「トークンを生成」でトークンを発行して控える。この2つが `IG_USER_ID` / `IG_ACCESS_TOKEN` になる
+7. このトークンは無期限なので `IG_TOKEN_IS_PERMANENT=true` も設定する
+
+**うまく進まないとき（ログイン画面とアセット共有画面をループする）**: Safariの「サイト越えトラッキングを
+防ぐ」がポップアップの認証結果をブロックしているのが原因のことが多い。Chromeで開き直すか、当該設定を
+一時的にオフにする。それでも駄目なら business.facebook.com →「ビジネス設定」→「ユーザー」→
+「システムユーザー」からトークンを生成するルートでも同じものが得られる。
 
 うまくいかないときの確認ポイント:
 
@@ -67,6 +86,10 @@ Facebookログイン方式（`graph.facebook.com`）とはトークンに互換�
 相談すること（エラー文言が分かれば原因を特定しやすい）。
 
 ## トークンの自動リフレッシュ
+**統合ログインのシステムユーザーアクセストークンは無期限なので、この仕組みは不要。**
+`IG_TOKEN_IS_PERMANENT=true` を設定するとCronは何もせず終了する（設定しないと毎日Meta側で
+エラーになるだけ）。以下はInstagramログイン方式の約60日で失効するトークンを使う場合の説明。
+
 Instagramの長期アクセストークンは約60日で失効する。`vercel.json` のCron設定により、
 `/api/refresh-token` が毎日3:00(UTC)に自動実行され、Vercel Blobに最新トークンを保存する
 （`api/publish` はこの保存済みトークンを優先し、なければ環境変数 `IG_ACCESS_TOKEN` にフォールバックする）。
