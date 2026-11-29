@@ -2,12 +2,16 @@
 // 手動投稿（/api/publish）と自動下書きからの投稿承認（/api/draft/[token]/publish）の
 // 両方から使う
 
-// 「Instagram API with Instagram Login」方式を使うため、ホストは graph.instagram.com。
-// （graph.facebook.com はFacebookログイン方式用で、トークンに互換性がない。
-//   /api/refresh-token も graph.instagram.com を使っており、こちらに揃えている）
+// Metaの認証方式によって叩くべきホストが変わり、トークンに互換性がない。
+//   - 統合ログイン（システムユーザーアクセストークン）・Facebookログイン方式 → graph.facebook.com
+//   - Instagramログイン方式（単体連携）                                    → graph.instagram.com
+// 新規アプリはInstagramログイン方式を選べなくなったため既定は graph.facebook.com。
+// 合わないトークンだった場合は環境変数 IG_GRAPH_HOST で切り替える
+// （どちらが正しいかは `/api/ig-check` を開くと両方試して判定できる）。
 // APIバージョンはMetaが数年で廃止するため、環境変数 IG_GRAPH_VERSION で上書きできるようにしている
+const GRAPH_HOST = process.env.IG_GRAPH_HOST || "graph.facebook.com";
 const GRAPH_VERSION = process.env.IG_GRAPH_VERSION || "v23.0";
-const GRAPH_BASE = `https://graph.instagram.com/${GRAPH_VERSION}`;
+const GRAPH_BASE = `https://${GRAPH_HOST}/${GRAPH_VERSION}`;
 const POLL_INTERVAL_MS = 2000;
 const POLL_TIMEOUT_MS = 30000;
 

@@ -12,6 +12,12 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
 
+  // 統合ログインのシステムユーザーアクセストークンは無期限なのでリフレッシュ自体が不要。
+  // そのまま走らせるとMeta側で毎日エラーになるだけなので、環境変数で明示的に無効化できるようにする
+  if (process.env.IG_TOKEN_IS_PERMANENT === "true") {
+    return NextResponse.json({ ok: true, skipped: "token_is_permanent" });
+  }
+
   const currentToken = await getCurrentAccessToken();
   if (!currentToken) {
     console.error("[refresh-token] no current token available");
