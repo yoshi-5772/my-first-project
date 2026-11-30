@@ -1,5 +1,6 @@
 import { randomBytes } from "crypto";
 import { getJson, putJson } from "./blobStore";
+import type { DishInfo } from "./dish";
 
 export interface PendingDraft {
   token: string;
@@ -8,6 +9,8 @@ export interface PendingDraft {
   captionJa: string;
   captionEn: string;
   hashtags: string[];
+  /** AIが写真から判断した料理。古い下書きには無い */
+  dish?: DishInfo | null;
   status: "pending" | "published";
   permalink: string | null;
   createdAt: string;

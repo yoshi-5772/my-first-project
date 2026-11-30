@@ -1,3 +1,12 @@
+import Anthropic from "@anthropic-ai/sdk";
+import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
+import { z } from "zod";
+import { checkCaption, type CaptionIssue } from "./captionCheck";
+import { DISH_CATEGORIES, DISH_LABELS, type DishInfo } from "./dish";
+import { findMeatKnowledge } from "./meatKnowledge";
+import { describeNoteCondition, type StoreNote } from "./storeNoteModel";
+import { getActiveStoreNotes } from "./storeNotes";
+
 // キャプション生成・短縮のロジック本体。
 // 手動投稿フロー（/api/generate-caption, /api/shorten-caption）と
 // 自動下書き作成フロー（/api/auto-draft, /api/draft/[token]/regenerate）の両方から使う
@@ -6,6 +15,10 @@ export interface CaptionResult {
   caption_ja: string;
   caption_en: string;
   hashtags: string[];
+  /** AIが写真から判断した料理。お店の人が「見間違えていないか」を確かめられるよう画面に出す */
+  dish: DishInfo;
+  /** 自動で作り直してもなお残った、決まりに反している可能性のある点（なければ空） */
+  warnings: CaptionIssue[];
 }
 
 export interface ShortenResult {
@@ -13,7 +26,30 @@ export interface ShortenResult {
   caption_en: string;
 }
 
-const ANTHROPIC_MODEL = "claude-haiku-4-5-20251001";
+// 写真の見分けと文章の質を上げるため、上位のモデルを使う
+const MODEL = "claude-opus-5-5";
+// このモデルは考えてから答える（考える分もここに含まれる）ため、返答だけを想定した小さな値にしない
+const MAX_TOKENS = 16000;
+// 回答の質と待ち時間・料金のバランス。生成はこのモデルの標準（medium）、短縮は単純作業なのでlow
+const GENERATE_EFFORT = "medium";
+const SHORTEN_EFFORT = "low";
+
+// 写真の料理を先に判断させてから文章を書かせるため、dish_*を先頭に置いている
+const CaptionSchema = z.object({
+  dish_category: z.enum(DISH_CATEGORIES),
+  dish_label: z.string(),
+  caption_ja: z.string(),
+  caption_en: z.string(),
+  hashtags: z.array(z.string()),
+});
+type CaptionOutput = z.infer<typeof CaptionSchema>;
+
+const ShortenSchema = z.object({
+  caption_ja: z.string(),
+  caption_en: z.string(),
+});
+
+type ImageMediaType = "image/jpeg" | "image/png" | "image/gif" | "image/webp";
 
 export async function generateCaption(
   apiKey: string,
@@ -21,17 +57,44 @@ export async function generateCaption(
   mediaType: string,
   keyword: string,
 ): Promise<CaptionResult | null> {
-  const res = await callAnthropic(apiKey, ANTHROPIC_MODEL, 500, [
-    {
-      role: "user",
-      content: [
-        { type: "image", source: { type: "base64", media_type: mediaType, data: imageBase64 } },
-        { type: "text", text: buildCaptionPrompt(keyword) },
-      ],
-    },
-  ]);
-  if (res === null) return null;
-  return parseCaptionResult(res);
+  const client = new Anthropic({ apiKey });
+  const notes = await getActiveStoreNotes().catch((err) => {
+    // メモが読めなくてもキャプション自体は作れるので、メモなしで続ける
+    console.error("[caption] failed to load store notes", err);
+    return [] as StoreNote[];
+  });
+  const prompt = buildCaptionPrompt(keyword, notes);
+
+  const first = await requestCaption(client, imageBase64, mediaType, prompt);
+  if (!first) return null;
+  let best = first;
+  let issues = checkCaption({ ...toCheckInput(best), keyword });
+
+  // 決まりに反していたら、どこが駄目だったかを伝えて1回だけ作り直す（料金と待ち時間を抑えるため1回まで）
+  if (issues.length > 0) {
+    console.info("[caption] retrying after check", issues.map((i) => i.code));
+    const retry = await requestCaption(
+      client,
+      imageBase64,
+      mediaType,
+      prompt + buildRetryFeedback(first, issues),
+    );
+    if (retry) {
+      const retryIssues = checkCaption({ ...toCheckInput(retry), keyword });
+      if (retryIssues.length <= issues.length) {
+        best = retry;
+        issues = retryIssues;
+      }
+    }
+  }
+
+  return {
+    caption_ja: best.caption_ja,
+    caption_en: best.caption_en,
+    hashtags: best.hashtags,
+    dish: { category: best.dish_category, label: best.dish_label },
+    warnings: issues,
+  };
 }
 
 export async function shortenCaption(
@@ -39,248 +102,113 @@ export async function shortenCaption(
   captionJa: string,
   captionEn: string,
 ): Promise<ShortenResult | null> {
-  const res = await callAnthropic(apiKey, ANTHROPIC_MODEL, 300, [
-    { role: "user", content: buildShortenPrompt(captionJa, captionEn) },
-  ]);
-  if (res === null) return null;
-  return parseShortenResult(res);
-}
-
-async function callAnthropic(
-  apiKey: string,
-  model: string,
-  maxTokens: number,
-  messages: unknown[],
-): Promise<string | null> {
-  const res = await fetch("https://api.anthropic.com/v1/messages", {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      "x-api-key": apiKey,
-      "anthropic-version": "2023-06-01",
-    },
-    body: JSON.stringify({ model, max_tokens: maxTokens, messages }),
-  });
-  if (!res.ok) {
-    const detail = await res.text().catch(() => "");
-    console.error("[caption] anthropic api error", res.status, detail);
+  const client = new Anthropic({ apiKey });
+  try {
+    const message = await client.beta.messages.parse({
+      model: MODEL,
+      max_tokens: MAX_TOKENS,
+      betas: ["server-side-fallback-2026-07-01"],
+      fallbacks: "default",
+      output_config: { effort: SHORTEN_EFFORT, format: betaZodOutputFormat(ShortenSchema) },
+      messages: [{ role: "user", content: buildShortenPrompt(captionJa, captionEn) }],
+    });
+    logUsage("shorten", message);
+    if (message.stop_reason === "refusal" || message.stop_reason === "max_tokens") {
+      console.error("[caption] shorten stopped", message.stop_reason);
+      return null;
+    }
+    const out = message.parsed_output;
+    if (!out || !out.caption_ja.trim() || !out.caption_en.trim()) return null;
+    return { caption_ja: out.caption_ja.trim(), caption_en: out.caption_en.trim() };
+  } catch (err) {
+    logApiError("shorten", err);
     return null;
   }
-  const json = await res.json();
-  return json?.content?.[0]?.text ?? "";
 }
 
-interface StoreFact {
-  /** この特徴に触れてよい写真の条件。ここに当てはまらない写真では絶対に使わせない */
-  appliesTo: string;
-  fact: string;
+async function requestCaption(
+  client: Anthropic,
+  imageBase64: string,
+  mediaType: string,
+  prompt: string,
+): Promise<CaptionOutput | null> {
+  try {
+    const message = await client.beta.messages.parse({
+      model: MODEL,
+      max_tokens: MAX_TOKENS,
+      // 安全確認でまれに断られた場合に、自動で別のモデルが引き継ぐ設定
+      betas: ["server-side-fallback-2026-07-01"],
+      fallbacks: "default",
+      output_config: { effort: GENERATE_EFFORT, format: betaZodOutputFormat(CaptionSchema) },
+      messages: [
+        {
+          role: "user",
+          content: [
+            {
+              type: "image",
+              source: { type: "base64", media_type: toImageMediaType(mediaType), data: imageBase64 },
+            },
+            { type: "text", text: prompt },
+          ],
+        },
+      ],
+    });
+    logUsage("generate", message);
+    if (message.stop_reason === "refusal" || message.stop_reason === "max_tokens") {
+      console.error("[caption] generate stopped", message.stop_reason);
+      return null;
+    }
+    const out = message.parsed_output;
+    if (!out) return null;
+    return normalizeOutput(out);
+  } catch (err) {
+    logApiError("generate", err);
+    return null;
+  }
 }
 
-// このお店ならではの特徴。写真の被写体と条件が一致したときだけ、隠し味として使う。
-// 今後さらに特徴を追加したい場合はこの配列に足す
-const STORE_FACTS: StoreFact[] = [
-  {
-    appliesTo: "焼いたステーキ肉そのものが写っている写真のみ",
-    fact: "ステーキは炭火で、何度も休ませながらじっくり焼き上げている",
-  },
-  {
-    appliesTo:
-      "デミグラスソースを使った料理（ハンバーグ、赤ワイン煮込み、ビーフシチュー、オムライス）が写っている写真のみ",
-    fact: "デミグラスソースは自家製で、4〜5日かけてじっくり仕込んでいる",
-  },
-  {
-    appliesTo:
-      "デミグラスソースを使った料理（ハンバーグ、赤ワイン煮込み、ビーフシチュー、オムライス）が写っている写真のみ",
-    fact: "デミグラスソースには、すじ肉・香味野菜・屑野菜・肉の切れ端まで無駄にせず使い切り、ブイヨン・トマト・赤ワインを合わせている。スパイスは丁子（クローブ）・ローリエ・黒胡椒",
-  },
-  {
-    appliesTo:
-      "デミグラスソースを使った料理（ハンバーグ、赤ワイン煮込み、ビーフシチュー、オムライス）が写っている写真のみ",
-    fact: "デミグラスソースはさまざまな料理に使う、このお店の味の土台になっている",
-  },
-  {
-    appliesTo: "焼いたステーキ肉そのものが写っている写真のみ",
-    fact: "ステーキにはサーロイン・ヒレ・ランプ・イチボ・ミスジ・ウデ三角・シンタマ・シンシン・カメノコ・マルカワ・トモサンカク・内ももなど、さまざまな部位を使っており、どの部位を出すかは日によって変わる",
-  },
-  {
-    appliesTo: "焼いたステーキ肉そのものが写っている写真のみ",
-    fact: "ステーキに使う胡椒は、黒・白・緑・ピンクの4種類をオリジナルブレンドしたもの",
-  },
-  {
-    appliesTo: "煮込み料理が写っている写真のみ",
-    fact: "煮込み料理には「はと肉（俵）」という前すね肉の超希少部位を使用している",
-  },
-  {
-    appliesTo: "ステーキにソースがかかっている、またはソースが添えられている写真のみ",
-    fact: "ステーキソースは香味野菜・ワイン・醤油を使ったオリジナルで、2週間熟成させてから使用している",
-  },
-  {
-    appliesTo: "ローストビーフが写っている写真のみ",
-    fact: "ローストビーフはランチやコースの一品として提供している",
-  },
-  {
-    appliesTo: "サラダが写っている写真のみ",
-    fact: "サラダドレッシングは自家製のフレンチドレッシング",
-  },
-  {
-    appliesTo: "ワインまたは日本酒（ボトル・グラス）が写っている写真のみ",
-    fact: "ワイン各種、日本酒も取り揃えている",
-  },
-  {
-    appliesTo: "店内の様子・カウンター・テーブル席が写っている写真のみ",
-    fact: "隠れ家的な雰囲気で、カウンター8席と2階のテーブル席がある",
-  },
-  {
-    appliesTo: "お弁当・折詰・テイクアウト容器が写っている写真のみ",
-    fact: "お弁当も承っている",
-  },
-];
-
-interface MeatTerm {
-  /** ひとことキーワード欄にこの語が含まれていたときだけ知識を渡す */
-  aliases: string[];
-  label: string;
-  description: string;
+function normalizeOutput(out: CaptionOutput): CaptionOutput | null {
+  const caption_ja = out.caption_ja.trim();
+  const caption_en = out.caption_en.trim();
+  if (!caption_ja || !caption_en) return null;
+  const hashtags = [
+    ...new Set(
+      out.hashtags
+        .map((h) => h.trim().replace(/\s+/g, ""))
+        .filter((h) => h.length > 0 && h !== "#")
+        .map((h) => (h.startsWith("#") ? h : `#${h}`)),
+    ),
+  ];
+  return { ...out, caption_ja, caption_en, hashtags, dish_label: out.dish_label.trim() };
 }
 
-// 肉の部位・種別の知識。写真だけでは部位を正確に見分けられないため、
-// キーワード欄で部位が明示されたときにだけ渡し、AIの推測による誤情報を防ぐ
-const MEAT_KNOWLEDGE: MeatTerm[] = [
-  {
-    aliases: ["サーロイン", "sirloin"],
-    label: "サーロイン",
-    description:
-      "背中側の部位で「ステーキの王様」とも呼ばれる。赤身とサシのバランスがよく、濃厚な味わいととろけるような食感が持ち味",
-  },
-  {
-    aliases: ["ヒレ", "フィレ", "シャトーブリアン", "テンダーロイン", "fillet", "filet"],
-    label: "ヒレ",
-    description:
-      "運動量が極端に少ない部位のため、牛肉の中で最もやわらかい。脂が少なく上品な味わい。1頭から4〜5kgしか取れず、中心部のシャトーブリアンは600g前後とさらに希少",
-  },
-  {
-    aliases: ["ランプ"],
-    label: "ランプ",
-    description:
-      "腰からお尻にかけての大きな赤身。サシは入りにくいがキメが細かくやわらかく、旨味が強い。脂が少なくあっさりしていて、程よい噛み応えがある",
-  },
-  {
-    aliases: ["イチボ", "いちぼ"],
-    label: "イチボ",
-    description:
-      "お尻の先にあたる希少部位。赤身のしっかりした旨味と、ほどよく入った霜降りの甘みを併せ持つ。1頭からわずかしか取れない",
-  },
-  {
-    aliases: ["ミスジ", "みすじ"],
-    label: "ミスジ",
-    description:
-      "肩甲骨の内側にある希少部位。3本のスジが名前の由来。細かいサシが入り、濃厚な味わいとやわらかさが特徴",
-  },
-  {
-    aliases: ["赤身"],
-    label: "赤身",
-    description:
-      "脂に頼らず、噛むほどに肉そのものの旨味が広がるのが持ち味。脂が重くないので最後まで食べ飽きない",
-  },
-  {
-    aliases: ["はと肉", "ハト肉", "はとにく", "俵", "たわら"],
-    label: "はと肉（俵）",
-    description:
-      "前すね肉にある一部の超希少部位。よく煮込むととてもやわらかくなるのが持ち味で、当店では煮込み料理に使用している",
-  },
-  {
-    aliases: ["内もも", "ウチモモ", "うちもも", "ウチヒラ"],
-    label: "内もも（ウチヒラ）",
-    description:
-      "モモの中で最も大きな赤身のかたまり。きめはやや粗めだが脂が少なく、濃い赤身の味わいが楽しめる",
-  },
-  {
-    aliases: ["外もも", "ソトモモ", "そともも", "ソトヒラ"],
-    label: "外もも（ソトヒラ）",
-    description:
-      "牛の体重を支える筋肉質な部位でしっかりした噛み応えがあり、赤身の味が濃い。ナカニク・シキンボ・ハバキなどに分けられる",
-  },
-  {
-    aliases: ["ナカニク", "中肉", "なかにく"],
-    label: "ナカニク（中肉）",
-    description:
-      "外ももから取れる部位。繊維が多くしっかりした肉質で、脂がほとんどないぶん赤身の濃厚な甘みを感じられる",
-  },
-  {
-    aliases: ["シキンボ", "しきんぼ", "シキンボウ"],
-    label: "シキンボ",
-    description:
-      "外ももの外側にある細長い円柱状の部位で、金の延べ棒に形が似ていることが名前の由来。サシがほぼない純粋な赤身で、繊維の向きが揃っているため直角に薄く切ると歯切れがよい。どこを切っても均一な丸いスライスになるためローストビーフに最適で、当店でもローストビーフに使用している",
-  },
-  {
-    aliases: ["ハバキ", "はばき"],
-    label: "ハバキ",
-    description: "外ももから取れる色の濃い赤身。赤身が濃いぶん旨味もしっかりしている",
-  },
-  {
-    aliases: ["シンタマ", "しんたま", "芯玉"],
-    label: "シンタマ",
-    description:
-      "ももの丸いかたまり部位。シンシン・カメノコ・マルカワ・トモサンカクの4つに分けられる",
-  },
-  {
-    aliases: ["シンシン", "しんしん", "マルシン", "芯芯"],
-    label: "シンシン（マルシン）",
-    description:
-      "シンタマの中心部にある部位で、ヒレの次にやわらかいと言われる。きめが細かく、ローストビーフにも向く",
-  },
-  {
-    aliases: ["カメノコ", "かめのこ", "亀の子"],
-    label: "カメノコ（亀の子）",
-    description:
-      "シンシンを覆うようにある部位。断面が亀の甲羅に似ていることが名前の由来",
-  },
-  {
-    aliases: ["マルカワ", "まるかわ", "丸皮"],
-    label: "マルカワ（丸皮）",
-    description:
-      "シンタマからシンシンとカメノコを外して取れる部位。スジが多く、丁寧な下処理が欠かせない",
-  },
-  {
-    aliases: ["トモサンカク", "ともさんかく", "とも三角", "友三角"],
-    label: "トモサンカク（とも三角）",
-    description:
-      "後ろ脚側「トモ」についた三角形の部位。赤身が中心のシンタマの中では珍しく、程よく霜降りが入る",
-  },
-  {
-    // 「クリ」単体は「クリスマス」などに誤って一致するため別名に入れない
-    aliases: ["ウデ三角", "腕三角", "うで三角", "クリミ", "肩三角"],
-    label: "ウデ三角（クリ）",
-    description:
-      "ミスジに隣接した、肩から前脚にかけての大きな三角形の部位（上腕三頭筋）。よく動く筋肉質な部位でしっかりした食感があり、赤身にほどよくサシが入ったさっぱりとした味わい",
-  },
-  {
-    aliases: ["経産牛", "けいさん牛", "ケイサン牛", "けいさんぎゅう"],
-    label: "経産牛",
-    description:
-      "出産を経験した雌牛。年齢を重ねることで筋肉中のタンパク質が分解され、グルタミン酸やイノシン酸といった旨み成分が増えるため、噛むほどに広がる深い旨みとコクが魅力。脂の融点が低く、しつこさが少ない",
-  },
-  {
-    aliases: ["メス", "雌牛", "めす牛"],
-    label: "メス牛",
-    description:
-      "肉質のキメが細かく、サシが繊細に入る。不飽和脂肪酸が多く脂の融点が低いため、口の中でとろけるような口当たりになる",
-  },
-  {
-    // 「オス」単体は「オススメ」に誤って一致するため別名に入れない
-    aliases: ["オス牛", "去勢", "雄牛", "おす牛"],
-    label: "オス牛（去勢牛）",
-    description:
-      "去勢することで脂がのりやすくやわらかい肉質に育つ。メスより大きく育ち、赤身の力強さが持ち味",
-  },
-];
+function toCheckInput(out: CaptionOutput) {
+  return {
+    captionJa: out.caption_ja,
+    captionEn: out.caption_en,
+    hashtags: out.hashtags,
+    dish: out.dish_category,
+  };
+}
 
-function findMeatKnowledge(keyword: string): MeatTerm[] {
-  if (!keyword) return [];
-  const normalized = keyword.toLowerCase();
-  return MEAT_KNOWLEDGE.filter((term) =>
-    term.aliases.some((alias) => normalized.includes(alias.toLowerCase())),
+function toImageMediaType(mediaType: string): ImageMediaType {
+  const allowed: ImageMediaType[] = ["image/jpeg", "image/png", "image/gif", "image/webp"];
+  return (allowed as string[]).includes(mediaType) ? (mediaType as ImageMediaType) : "image/jpeg";
+}
+
+// 1回あたりの料金を後から確かめられるよう、使ったトークン数をログ（Vercelのログ）に残す
+function logUsage(kind: string, message: Anthropic.Beta.BetaMessage) {
+  console.info(
+    `[caption] ${kind} model=${message.model} input=${message.usage.input_tokens} output=${message.usage.output_tokens}`,
   );
+}
+
+function logApiError(kind: string, err: unknown) {
+  if (err instanceof Anthropic.APIError) {
+    console.error(`[caption] ${kind} api error`, err.status, err.message);
+  } else {
+    console.error(`[caption] ${kind} failed`, err);
+  }
 }
 
 // 毎回似た文章にならないよう、リクエストごとに書き口を1つ選んで指示する
@@ -294,11 +222,10 @@ const WRITING_ANGLES = [
   "ひと口目にどんな感覚が広がるかを想像させる書き方にする",
 ];
 
-function buildCaptionPrompt(keyword: string): string {
+function buildCaptionPrompt(keyword: string, notes: StoreNote[]): string {
   const angle = WRITING_ANGLES[Math.floor(Math.random() * WRITING_ANGLES.length)];
   const base = `これは飲食店のInstagram投稿用の写真です。このキャプションは個人の感想や日記ではなく、
-**お店の公式アカウントからお客様に向けて発信するもの**です。以下の点を守って、
-以下をJSON形式のみで出力してください（説明文や前置き、コードブロックは不要）。
+**お店の公式アカウントからお客様に向けて発信するもの**です。以下の点を守って書いてください。
 
 - 「食べた」「作った」のような個人の日記調ではなく、料理の魅力を伝えてお客様の来店・注文の意欲を
   そそる、お店からの発信として書く
@@ -322,17 +249,7 @@ function buildCaptionPrompt(keyword: string): string {
 - 書き出しのパターンを固定しない（毎回「料理名＋。」で始めない）
 - 一文だけの短いキャプションでもよい。長さも毎回変えてよい
 
-このお店の特徴（下記）は、キャプションの隠し味程度に使ってよい情報であり、必須の要素ではない。
-各項目の【 】内は、その特徴に触れてよい写真の条件:
-${STORE_FACTS.map(({ appliesTo, fact }) => `- 【${appliesTo}】${fact}`).join("\n")}
-
-特徴の使い方について、以下を厳守すること:
-- 【 】の条件に写真が当てはまらない場合は、その特徴に絶対に触れない。
-  特に「炭火」はステーキ肉を焼く場合にのみ使う調理法であり、ハンバーグ・煮込み・その他の料理の
-  写真で炭火に言及することは事実として誤りなので、絶対に書かない
-- 条件に当てはまる特徴があっても、毎回は使わない。基本的には特徴に触れずに写真の見た目だけで書き、
-  体感で3〜4回に1回程度だけ、思い出したように軽く触れる
-- 条件に当てはまる特徴が複数あっても、無理に全部盛り込まず、使うとしても多くて1つだけにする
+${buildNotesSection(notes)}
 
 ハッシュタグ（ちょうど5個、日本語と英語を混ぜる）は以下のルールを必ず守ること:
 - 1個は店舗の所在地（岩手県盛岡市）に関するタグを必ず入れる。表記は「#盛岡」「#岩手」「#盛岡グルメ」
@@ -342,11 +259,12 @@ ${STORE_FACTS.map(({ appliesTo, fact }) => `- 【${appliesTo}】${fact}`).join("
 - 残り3個は、写真に写っている具体的な内容（食材・調理法・盛り付け・シーンなど）に関連するタグにする。
   毎回同じ顔ぶれにならないよう、写真ごとに切り口を変えて選ぶ
 
-{
-  "caption_ja": "お店からお客様へ向けた、短く魅力的な日本語キャプション（1〜2文。指定された書き口に沿って書く）",
-  "caption_en": "caption_jaの自然な英訳（直訳ではなく、海外のお客様にも伝わる自然な英語表現。同じくお店発信のトーンを保つ）",
-  "hashtags": ["上記ルールに従ったハッシュタグをちょうど5個"]
-}`;
+出力の各項目:
+- dish_category: 写真の主役を次から1つ選ぶ。${DISH_CATEGORIES.map((c) => `${c}=${DISH_LABELS[c]}`).join("、")}
+- dish_label: 写真に写っているものを短い日本語で言い表す（例:「デミグラスソースのハンバーグ」）
+- caption_ja: お店からお客様へ向けた、短く魅力的な日本語キャプション（1〜2文。指定された書き口に沿って書く）
+- caption_en: caption_jaの自然な英訳（直訳ではなく、海外のお客様にも伝わる自然な英語表現。同じくお店発信のトーンを保つ）
+- hashtags: 上記ルールに従ったハッシュタグをちょうど5個`;
   if (!keyword) return base;
 
   let prompt = `${base}\n\nキャプションには次の言葉やテーマを絡めてください: 「${keyword}」`;
@@ -362,64 +280,60 @@ ${meatTerms.map(({ label, description }) => `- ${label}: ${description}`).join("
   return prompt;
 }
 
+// お店メモ（お店の人が画面から編集できる情報）をプロンプトに組み込む
+function buildNotesSection(notes: StoreNote[]): string {
+  const sometimes = notes.filter((n) => !n.always);
+  const always = notes.filter((n) => n.always);
+  const line = (n: StoreNote) => `- 【${describeNoteCondition(n)}】${n.text}`;
+
+  let section = "";
+  if (sometimes.length > 0) {
+    section += `このお店の特徴（下記）は、キャプションの隠し味程度に使ってよい情報であり、必須の要素ではない。
+各項目の【 】内は、その特徴に触れてよい写真の条件:
+${sometimes.map(line).join("\n")}
+
+特徴の使い方について、以下を厳守すること:
+- 【 】の条件に写真が当てはまらない場合は、その特徴に絶対に触れない。
+  特に「炭火」はステーキ肉を焼く場合にのみ使う調理法であり、ハンバーグ・煮込み・その他の料理の
+  写真で炭火に言及することは事実として誤りなので、絶対に書かない
+- 条件に当てはまる特徴があっても、毎回は使わない。基本的には特徴に触れずに写真の見た目だけで書き、
+  体感で3〜4回に1回程度だけ、思い出したように軽く触れる
+- 条件に当てはまる特徴が複数あっても、無理に全部盛り込まず、使うとしても多くて1つだけにする`;
+  }
+  if (always.length > 0) {
+    if (section) section += "\n\n";
+    section += `次のお知らせは、【 】内の条件に写真が当てはまる場合、今回のキャプションで必ず自然に触れること
+（条件に当てはまらない場合は触れない）:
+${always.map(line).join("\n")}`;
+  }
+  return section;
+}
+
+// 自動チェックで見つかった問題を伝えて作り直してもらうための追記
+function buildRetryFeedback(previous: CaptionOutput, issues: CaptionIssue[]): string {
+  return `
+
+---
+前回の案は次の決まりを守れていなかったため、作り直してください。写真の料理の見立て（dish_category）が
+正しいかも見直すこと:
+${issues.map((i) => `- ${i.message}`).join("\n")}
+
+前回の案（参考。そのまま繰り返さない）:
+- 料理の見立て: ${previous.dish_category}（${previous.dish_label}）
+- 日本語: ${previous.caption_ja}
+- 英語: ${previous.caption_en}
+- ハッシュタグ: ${previous.hashtags.join(" ")}`;
+}
+
 function buildShortenPrompt(captionJa: string, captionEn: string): string {
   return `以下は飲食店の公式Instagramアカウントが投稿するキャプションです。同じ「お店からお客様への発信」
 というトーン（敬体・お客様の来店意欲をそそる内容）を保ったまま、もっと短く・端的なキャッチコピー風の
-一文に詰めてください。説明文や前置き、コードブロックは不要で、以下のJSON形式のみで出力してください。
+一文に詰めてください。
 
 日本語キャプション: ${captionJa}
 英語キャプション: ${captionEn}
 
-{
-  "caption_ja": "上記を詰めた、短く端的な日本語キャプション（一文）",
-  "caption_en": "caption_jaの自然な英訳（直訳ではなく、海外のお客様にも伝わる自然な英語表現）"
-}`;
-}
-
-function stripCodeFence(text: string): string {
-  return text
-    .trim()
-    .replace(/^```(?:json)?/i, "")
-    .replace(/```$/i, "")
-    .trim();
-}
-
-function parseCaptionResult(text: string): CaptionResult | null {
-  try {
-    const data = JSON.parse(stripCodeFence(text));
-    if (
-      typeof data.caption_ja === "string" &&
-      typeof data.caption_en === "string" &&
-      data.caption_ja.trim().length > 0 &&
-      data.caption_en.trim().length > 0 &&
-      Array.isArray(data.hashtags)
-    ) {
-      const hashtags = (data.hashtags as unknown[])
-        .filter((h): h is string => typeof h === "string" && h.trim().length > 0)
-        .map((h) => (h.startsWith("#") ? h : `#${h}`))
-        .slice(0, 5);
-      if (hashtags.length === 0) return null;
-      return { caption_ja: data.caption_ja, caption_en: data.caption_en, hashtags };
-    }
-  } catch {
-    return null;
-  }
-  return null;
-}
-
-function parseShortenResult(text: string): ShortenResult | null {
-  try {
-    const data = JSON.parse(stripCodeFence(text));
-    if (
-      typeof data.caption_ja === "string" &&
-      typeof data.caption_en === "string" &&
-      data.caption_ja.trim().length > 0 &&
-      data.caption_en.trim().length > 0
-    ) {
-      return { caption_ja: data.caption_ja, caption_en: data.caption_en };
-    }
-  } catch {
-    return null;
-  }
-  return null;
+出力の各項目:
+- caption_ja: 上記を詰めた、短く端的な日本語キャプション（一文）
+- caption_en: caption_jaの自然な英訳（直訳ではなく、海外のお客様にも伝わる自然な英語表現）`;
 }

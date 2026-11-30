@@ -36,6 +36,7 @@ export async function runAutoDraftOnce(origin: string): Promise<AutoDraftResult>
     draft.captionJa = generated.caption_ja;
     draft.captionEn = generated.caption_en;
     draft.hashtags = generated.hashtags;
+    draft.dish = generated.dish;
     await savePendingDraft(draft);
     await sendDraftReadyEmail(reviewUrl, draft.captionJa);
   } else {

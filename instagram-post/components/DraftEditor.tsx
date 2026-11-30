@@ -1,6 +1,8 @@
 "use client";
 
 import { useState } from "react";
+import { checkCaption } from "@/lib/captionCheck";
+import { DISH_LABELS, type DishInfo } from "@/lib/dish";
 import { presentError, type FailureStage } from "@/lib/errorMessages";
 import { buildFinalText } from "@/lib/postText";
 
@@ -11,6 +13,10 @@ interface DraftEditorProps {
   captionJa: string;
   captionEn: string;
   hashtags: string[];
+  /** AIが写真から判断した料理（古い下書きなど、わからないときはnull） */
+  dish: DishInfo | null;
+  /** ひとことキーワード（部位名を書いてよいかの判定に使う） */
+  keyword: string;
   onGenerate: () => void;
   onShorten: (captionJa: string, captionEn: string) => Promise<{ captionJa: string; captionEn: string } | null>;
   onChangeCaptionJa: (value: string) => void;
@@ -28,6 +34,8 @@ export default function DraftEditor({
   captionJa,
   captionEn,
   hashtags,
+  dish,
+  keyword,
   onGenerate,
   onShorten,
   onChangeCaptionJa,
@@ -42,6 +50,10 @@ export default function DraftEditor({
   const [shortenError, setShortenError] = useState(false);
 
   const finalText = buildFinalText(captionJa, captionEn, hashtags);
+  // 編集するたびに決まりを守れているか確かめ直す（自分で書き足した言葉にも反応する）
+  const issues = hasDraft
+    ? checkCaption({ captionJa, captionEn, hashtags, dish: dish?.category ?? null, keyword })
+    : [];
   const isTruncated = finalText.length > FEED_PREVIEW_LIMIT;
   const truncatedText = isTruncated ? `${finalText.slice(0, FEED_PREVIEW_LIMIT)}…` : finalText;
 
@@ -157,6 +169,27 @@ export default function DraftEditor({
             <p role="alert" className="text-sm text-danger flex items-center gap-1">
               ⚠ 短縮に失敗しました。もう一度お試しください。
             </p>
+          )}
+
+          {dish && (
+            <p className="text-sm text-neutral-500">
+              AIの見立て：
+              <span className="font-medium text-neutral-700">
+                {dish.label || DISH_LABELS[dish.category]}
+              </span>
+              <span className="block text-xs">違う料理と見間違えていたら「この写真で作り直す」を押してください</span>
+            </p>
+          )}
+
+          {issues.length > 0 && (
+            <div role="status" aria-live="polite" className="rounded-xl bg-amber-50 border border-amber-200 p-3 space-y-1">
+              <p className="text-sm font-bold text-amber-800">⚠ 投稿前に確認してください</p>
+              <ul className="text-sm text-amber-900 list-disc pl-5 space-y-0.5">
+                {issues.map((issue) => (
+                  <li key={issue.code}>{issue.message}</li>
+                ))}
+              </ul>
+            </div>
           )}
 
           <div className="space-y-1">

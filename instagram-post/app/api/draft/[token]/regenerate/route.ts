@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { generateCaption } from "@/lib/caption";
 import { getPendingDraft, savePendingDraft } from "@/lib/pendingDraft";
 
-export const maxDuration = 30;
+// 上位モデルは考えてから答えるうえ、決まりに反したときは1回作り直すため長めに取る
+export const maxDuration = 60;
 
 export async function POST(_req: Request, { params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
@@ -37,6 +38,7 @@ export async function POST(_req: Request, { params }: { params: Promise<{ token:
     draft.captionJa = result.caption_ja;
     draft.captionEn = result.caption_en;
     draft.hashtags = result.hashtags;
+    draft.dish = result.dish;
     await savePendingDraft(draft);
 
     return NextResponse.json(result);

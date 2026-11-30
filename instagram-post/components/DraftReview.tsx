@@ -5,6 +5,7 @@ import DraftEditor from "@/components/DraftEditor";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import { buildFinalText } from "@/lib/postText";
 import { presentError, isFailureStage, type FailureStage } from "@/lib/errorMessages";
+import type { DishInfo } from "@/lib/dish";
 
 interface DraftData {
   photoUrl: string;
@@ -12,6 +13,7 @@ interface DraftData {
   captionJa: string;
   captionEn: string;
   hashtags: string[];
+  dish?: DishInfo | null;
   status: "pending" | "published";
   permalink: string | null;
 }
@@ -28,6 +30,7 @@ export default function DraftReview({ token }: DraftReviewProps) {
   const [captionJa, setCaptionJa] = useState("");
   const [captionEn, setCaptionEn] = useState("");
   const [hashtags, setHashtags] = useState<string[]>([]);
+  const [dish, setDish] = useState<DishInfo | null>(null);
   const [generating, setGenerating] = useState(false);
   const [captionErrorStage, setCaptionErrorStage] = useState<FailureStage | null>(null);
 
@@ -51,6 +54,7 @@ export default function DraftReview({ token }: DraftReviewProps) {
         setCaptionJa(d.captionJa);
         setCaptionEn(d.captionEn);
         setHashtags(d.hashtags);
+        setDish(d.dish ?? null);
         if (d.status === "published") {
           setPublished(true);
           setPublishedPermalink(d.permalink);
@@ -76,6 +80,7 @@ export default function DraftReview({ token }: DraftReviewProps) {
       setCaptionJa(json.caption_ja);
       setCaptionEn(json.caption_en);
       setHashtags(json.hashtags);
+      setDish(json.dish ?? null);
     } catch {
       setCaptionErrorStage("caption");
     } finally {
@@ -182,6 +187,8 @@ export default function DraftReview({ token }: DraftReviewProps) {
           captionJa={captionJa}
           captionEn={captionEn}
           hashtags={hashtags}
+          dish={dish}
+          keyword={draft.keyword}
           onGenerate={handleGenerate}
           onShorten={handleShorten}
           onChangeCaptionJa={setCaptionJa}
