@@ -4,9 +4,21 @@
 export interface EnhancedImage {
   beforeDataUrl: string; // 加工前プレビュー
   afterDataUrl: string; // 加工後プレビュー
-  blob: Blob; // アップロード用JPEG
+  blob: Blob; // アップロード用JPEG（加工あり）
+  originalBlob: Blob; // アップロード用JPEG（加工なし。クロップ・縮小のみ）
   width: number;
   height: number;
+}
+
+// 「加工あり／なし」の選択に応じて、投稿・アップロードに使う写真を返す。
+// プレビューと実際に投稿される写真が必ず一致するよう、選択はこの関数に集約する
+export function selectPhoto(
+  image: EnhancedImage,
+  useEnhancement: boolean,
+): { blob: Blob; dataUrl: string } {
+  return useEnhancement
+    ? { blob: image.blob, dataUrl: image.afterDataUrl }
+    : { blob: image.originalBlob, dataUrl: image.beforeDataUrl };
 }
 
 const TARGET_RATIO = 4 / 5; // Instagramの縦長投稿比率
@@ -39,12 +51,16 @@ export async function enhancePhoto(file: File): Promise<EnhancedImage> {
   const afterCanvas = drawToCanvas(img, sx, sy, sw, sh, width, height);
   applyEnhancement(afterCanvas);
 
-  const blob = await canvasToJpegUnderLimit(afterCanvas, MAX_BYTES);
+  const [blob, originalBlob] = await Promise.all([
+    canvasToJpegUnderLimit(afterCanvas, MAX_BYTES),
+    canvasToJpegUnderLimit(beforeCanvas, MAX_BYTES),
+  ]);
 
   return {
     beforeDataUrl: beforeCanvas.toDataURL("image/jpeg", 0.9),
     afterDataUrl: afterCanvas.toDataURL("image/jpeg", 0.9),
     blob,
+    originalBlob,
     width,
     height,
   };

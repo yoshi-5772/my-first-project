@@ -2,7 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { enhancePhoto, type EnhancedImage } from "@/lib/imageEnhance";
+import { enhancePhoto, selectPhoto, type EnhancedImage } from "@/lib/imageEnhance";
+import EnhancementToggle from "@/components/EnhancementToggle";
 import type { PoolItem } from "@/lib/pool";
 
 export default function PoolPage() {
@@ -11,6 +12,8 @@ export default function PoolPage() {
   const [listError, setListError] = useState(false);
 
   const [enhanced, setEnhanced] = useState<EnhancedImage | null>(null);
+  // 1枚ずつ追加する時の選択。複数枚まとめて追加する時は確認できないため常に「加工あり」
+  const [useEnhancement, setUseEnhancement] = useState(true);
   const [keyword, setKeyword] = useState("");
   const [processing, setProcessing] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -70,6 +73,7 @@ export default function PoolPage() {
     try {
       const result = await enhancePhoto(file);
       setEnhanced(result);
+      setUseEnhancement(true);
     } catch {
       setAddError("写真の読み込みに失敗しました。別の写真でお試しください。");
     } finally {
@@ -126,7 +130,7 @@ export default function PoolPage() {
     setAddError(null);
     try {
       const form = new FormData();
-      form.append("photo", enhanced.blob, "photo.jpg");
+      form.append("photo", selectPhoto(enhanced, useEnhancement).blob, "photo.jpg");
       form.append("keyword", keyword);
       const res = await fetch("/api/pool", { method: "POST", body: form });
       const json = await res.json();
@@ -249,8 +253,13 @@ export default function PoolPage() {
             <div className="space-y-3">
               <div className="relative rounded-xl overflow-hidden aspect-[4/5] bg-neutral-100">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={enhanced.afterDataUrl} alt="加工後の写真" className="w-full h-full object-cover" />
+                <img
+                  src={selectPhoto(enhanced, useEnhancement).dataUrl}
+                  alt={useEnhancement ? "加工ありの写真" : "加工なしの写真"}
+                  className="w-full h-full object-cover"
+                />
               </div>
+              <EnhancementToggle useEnhancement={useEnhancement} onChange={setUseEnhancement} />
               <button
                 type="button"
                 onClick={() => setEnhanced(null)}
