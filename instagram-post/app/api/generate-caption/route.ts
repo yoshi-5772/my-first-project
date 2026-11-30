@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { generateCaption } from "@/lib/caption";
 
-export const maxDuration = 30;
+// 上位モデルは考えてから答えるうえ、決まりに反したときは1回作り直すため長めに取る
+export const maxDuration = 60;
 
 export async function POST(req: NextRequest) {
   const apiKey = process.env.ANTHROPIC_API_KEY;

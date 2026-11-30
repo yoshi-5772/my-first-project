@@ -6,6 +6,7 @@ import PhotoStep from "@/components/PhotoStep";
 import DraftEditor from "@/components/DraftEditor";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import { enhancePhoto, selectPhoto, type EnhancedImage } from "@/lib/imageEnhance";
+import type { DishInfo } from "@/lib/dish";
 import { loadDraft, saveDraft, clearDraft } from "@/lib/draft";
 import { buildFinalText } from "@/lib/postText";
 import { presentError, isFailureStage, type FailureStage } from "@/lib/errorMessages";
@@ -21,6 +22,8 @@ export default function HomePage() {
   const [captionJa, setCaptionJa] = useState("");
   const [captionEn, setCaptionEn] = useState("");
   const [hashtags, setHashtags] = useState<string[]>([]);
+  // AIが写真から判断した料理。写真を選び直したら、前の写真の見立ては当てはまらないので消す
+  const [dish, setDish] = useState<DishInfo | null>(null);
   const [hasDraft, setHasDraft] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [captionErrorStage, setCaptionErrorStage] = useState<FailureStage | null>(null);
@@ -39,6 +42,7 @@ export default function HomePage() {
       setCaptionJa(draft.captionJa);
       setCaptionEn(draft.captionEn);
       setHashtags(draft.hashtags);
+      setDish(draft.dish ?? null);
       if (draft.captionJa || draft.captionEn) setHasDraft(true);
     }
   }, []);
@@ -46,8 +50,8 @@ export default function HomePage() {
   // 下書きの自動保存
   useEffect(() => {
     if (!hasDraft && !keyword) return;
-    saveDraft({ keyword, captionJa, captionEn, hashtags });
-  }, [keyword, captionJa, captionEn, hashtags, hasDraft]);
+    saveDraft({ keyword, captionJa, captionEn, hashtags, dish });
+  }, [keyword, captionJa, captionEn, hashtags, dish, hasDraft]);
 
   async function handleFileSelected(file: File) {
     setPhotoError(null);
@@ -56,6 +60,7 @@ export default function HomePage() {
       const result = await enhancePhoto(file);
       setEnhanced(result);
       setUseEnhancement(true);
+      setDish(null);
     } catch {
       setPhotoError("写真の読み込みに失敗しました。別の写真でお試しください。");
     } finally {
@@ -80,6 +85,7 @@ export default function HomePage() {
       setCaptionJa(json.caption_ja);
       setCaptionEn(json.caption_en);
       setHashtags(json.hashtags);
+      setDish(json.dish ?? null);
       setHasDraft(true);
     } catch {
       setCaptionErrorStage("caption");
@@ -172,9 +178,14 @@ export default function HomePage() {
       <div className="max-w-md mx-auto px-4 pt-6 space-y-4">
         <div className="flex items-center justify-between px-1">
           <h1 className="text-lg font-bold">Instagram投稿ツール</h1>
-          <Link href="/pool" className="text-sm font-medium text-accent underline underline-offset-2">
-            写真プールへ
-          </Link>
+          <div className="flex items-center gap-4">
+            <Link href="/notes" className="text-sm font-medium text-accent underline underline-offset-2">
+              お店メモ
+            </Link>
+            <Link href="/pool" className="text-sm font-medium text-accent underline underline-offset-2">
+              写真プールへ
+            </Link>
+          </div>
         </div>
 
         <PhotoStep
@@ -196,6 +207,8 @@ export default function HomePage() {
           captionJa={captionJa}
           captionEn={captionEn}
           hashtags={hashtags}
+          dish={dish}
+          keyword={keyword}
           onGenerate={handleGenerate}
           onShorten={handleShorten}
           onChangeCaptionJa={setCaptionJa}

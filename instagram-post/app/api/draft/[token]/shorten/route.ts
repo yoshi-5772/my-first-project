@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { shortenCaption } from "@/lib/caption";
 import { getPendingDraft } from "@/lib/pendingDraft";
 
-export const maxDuration = 30;
+// 上位モデルは考えてから答えるうえ、決まりに反したときは1回作り直すため長めに取る
+export const maxDuration = 60;
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
