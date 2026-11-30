@@ -1,10 +1,13 @@
 "use client";
 
-import { useRef, useState } from "react";
-import type { EnhancedImage } from "@/lib/imageEnhance";
+import { useRef } from "react";
+import { selectPhoto, type EnhancedImage } from "@/lib/imageEnhance";
+import EnhancementToggle from "@/components/EnhancementToggle";
 
 interface PhotoStepProps {
   enhanced: EnhancedImage | null;
+  useEnhancement: boolean;
+  onUseEnhancementChange: (useEnhancement: boolean) => void;
   processing: boolean;
   error: string | null;
   keyword: string;
@@ -15,6 +18,8 @@ interface PhotoStepProps {
 
 export default function PhotoStep({
   enhanced,
+  useEnhancement,
+  onUseEnhancementChange,
   processing,
   error,
   keyword,
@@ -24,7 +29,6 @@ export default function PhotoStep({
 }: PhotoStepProps) {
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const libraryInputRef = useRef<HTMLInputElement>(null);
-  const [showAfter, setShowAfter] = useState(true);
 
   function handleChange(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -73,23 +77,12 @@ export default function PhotoStep({
           <div className="relative rounded-xl overflow-hidden aspect-[4/5] bg-neutral-100">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
-              src={showAfter ? enhanced.afterDataUrl : enhanced.beforeDataUrl}
-              alt={showAfter ? "加工後の写真" : "加工前の写真"}
+              src={selectPhoto(enhanced, useEnhancement).dataUrl}
+              alt={useEnhancement ? "加工ありの写真" : "加工なしの写真"}
               className="w-full h-full object-cover"
             />
           </div>
-          <div className="flex items-center justify-between text-sm">
-            <span className="text-neutral-500">
-              {showAfter ? "加工後（自然な範囲で少しだけ補正）" : "加工前"}
-            </span>
-            <button
-              type="button"
-              onClick={() => setShowAfter((v) => !v)}
-              className="min-h-11 px-4 rounded-full border border-neutral-300 font-medium"
-            >
-              {showAfter ? "加工前と比べる" : "加工後を見る"}
-            </button>
-          </div>
+          <EnhancementToggle useEnhancement={useEnhancement} onChange={onUseEnhancementChange} />
           <button
             type="button"
             onClick={onReset}

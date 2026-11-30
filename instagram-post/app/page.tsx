@@ -5,13 +5,15 @@ import Link from "next/link";
 import PhotoStep from "@/components/PhotoStep";
 import DraftEditor from "@/components/DraftEditor";
 import ConfirmDialog from "@/components/ConfirmDialog";
-import { enhancePhoto, type EnhancedImage } from "@/lib/imageEnhance";
+import { enhancePhoto, selectPhoto, type EnhancedImage } from "@/lib/imageEnhance";
 import { loadDraft, saveDraft, clearDraft } from "@/lib/draft";
 import { buildFinalText } from "@/lib/postText";
 import { presentError, isFailureStage, type FailureStage } from "@/lib/errorMessages";
 
 export default function HomePage() {
   const [enhanced, setEnhanced] = useState<EnhancedImage | null>(null);
+  // 写真ごとの選択。新しい写真を選ぶたびに「加工あり」に戻す
+  const [useEnhancement, setUseEnhancement] = useState(true);
   const [photoProcessing, setPhotoProcessing] = useState(false);
   const [photoError, setPhotoError] = useState<string | null>(null);
 
@@ -53,6 +55,7 @@ export default function HomePage() {
     try {
       const result = await enhancePhoto(file);
       setEnhanced(result);
+      setUseEnhancement(true);
     } catch {
       setPhotoError("写真の読み込みに失敗しました。別の写真でお試しください。");
     } finally {
@@ -66,7 +69,7 @@ export default function HomePage() {
     setCaptionErrorStage(null);
     try {
       const form = new FormData();
-      form.append("photo", enhanced.blob, "photo.jpg");
+      form.append("photo", selectPhoto(enhanced, useEnhancement).blob, "photo.jpg");
       form.append("keyword", keyword);
       const res = await fetch("/api/generate-caption", { method: "POST", body: form });
       const json = await res.json();
@@ -91,7 +94,7 @@ export default function HomePage() {
     setPublishErrorStage(null);
     try {
       const form = new FormData();
-      form.append("photo", enhanced.blob, "photo.jpg");
+      form.append("photo", selectPhoto(enhanced, useEnhancement).blob, "photo.jpg");
       const uploadRes = await fetch("/api/upload", { method: "POST", body: form });
       const uploadJson = await uploadRes.json();
       if (!uploadRes.ok) {
@@ -176,6 +179,8 @@ export default function HomePage() {
 
         <PhotoStep
           enhanced={enhanced}
+          useEnhancement={useEnhancement}
+          onUseEnhancementChange={setUseEnhancement}
           processing={photoProcessing}
           error={photoError}
           keyword={keyword}
@@ -233,7 +238,7 @@ export default function HomePage() {
 
       <ConfirmDialog
         open={confirmOpen}
-        imageDataUrl={enhanced?.afterDataUrl ?? ""}
+        imageDataUrl={enhanced ? selectPhoto(enhanced, useEnhancement).dataUrl : ""}
         finalText={finalText}
         publishing={publishing}
         onConfirm={handlePublish}
