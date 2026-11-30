@@ -104,22 +104,31 @@ export const REQUIRED_HASHTAG_COUNT = 5;
 
 export function checkCaption(input: CaptionCheckInput): CaptionIssue[] {
   const issues: CaptionIssue[] = [];
+  // 本文だけでなくハッシュタグも調べる（ハンバーグに「#炭火焼き」が付く、などを見逃さないため）
   const body = `${input.captionJa}\n${input.captionEn}`;
-  const containsAny = (words: string[]) => words.filter((w) => containsWord(body, w));
+  const tagText = input.hashtags.join(" ");
+  const find = (words: string[]) => {
+    const inBody = words.filter((w) => containsWord(body, w));
+    const inTags = words.filter((w) => containsWord(tagText, w));
+    const hits = [...new Set([...inBody, ...inTags])];
+    const where =
+      inBody.length > 0 && inTags.length > 0 ? "本文とハッシュタグ" : inTags.length > 0 ? "ハッシュタグ" : "本文";
+    return { hits, where };
+  };
 
-  const cheap = containsAny(CHEAP_WORDS);
-  if (cheap.length > 0) {
+  const cheap = find(CHEAP_WORDS);
+  if (cheap.hits.length > 0) {
     issues.push({
       code: "cheap_word",
-      message: `安売りに聞こえる言葉が入っています（${cheap.join("・")}）`,
+      message: `${cheap.where}に安売りに聞こえる言葉が入っています（${cheap.hits.join("・")}）`,
     });
   }
 
-  const brand = containsAny(ORIGIN_BRAND_WORDS);
-  if (brand.length > 0) {
+  const brand = find(ORIGIN_BRAND_WORDS);
+  if (brand.hits.length > 0) {
     issues.push({
       code: "origin_brand",
-      message: `産地・銘柄が書かれています（${brand.join("・")}）。仕入れは日によって変わります`,
+      message: `${brand.where}に産地・銘柄が入っています（${brand.hits.join("・")}）。仕入れは日によって変わります`,
     });
   }
 
@@ -129,33 +138,32 @@ export function checkCaption(input: CaptionCheckInput): CaptionIssue[] {
     .map((a) => a.toLowerCase());
   // 煮込みに使う「はと肉（俵）」はお店の特徴として紹介してよい部位なので、煮込みの写真では許可する
   if (input.dish === "stew") allowedCutWords.push(...STEW_CUT_NAMES);
-  const cuts = containsAny(CUT_NAMES).filter(
-    (w) => !allowedCutWords.some((a) => a.includes(w.toLowerCase()) || w.toLowerCase().includes(a)),
-  );
-  if (cuts.length > 0) {
+  const isAllowedCut = (w: string) =>
+    allowedCutWords.some((a) => a.includes(w.toLowerCase()) || w.toLowerCase().includes(a));
+  const cuts = find(CUT_NAMES.filter((w) => !isAllowedCut(w)));
+  if (cuts.hits.length > 0) {
     issues.push({
       code: "cut_name",
-      message: `部位名が書かれています（${cuts.join("・")}）。部位はキーワードで指定したときだけ書けます`,
+      message: `${cuts.where}に部位名が入っています（${cuts.hits.join("・")}）。部位はキーワードで指定したときだけ書けます`,
     });
   }
 
   if (input.dish && !CHARCOAL_DISHES.includes(input.dish)) {
-    const charcoal = containsAny(CHARCOAL_WORDS);
-    if (charcoal.length > 0) {
+    const charcoal = find(CHARCOAL_WORDS);
+    if (charcoal.hits.length > 0) {
       issues.push({
         code: "charcoal",
-        message: "炭火に触れていますが、炭火で焼くのはステーキだけです",
+        message: `${charcoal.where}で炭火に触れていますが、炭火で焼くのはステーキだけです`,
       });
     }
   }
 
   if (input.dish && !DEMI_GLACE_DISHES.includes(input.dish)) {
-    const demi = containsAny(DEMI_GLACE_WORDS);
-    if (demi.length > 0) {
+    const demi = find(DEMI_GLACE_WORDS);
+    if (demi.hits.length > 0) {
       issues.push({
         code: "demi_glace",
-        message:
-          "デミグラスに触れていますが、写真はデミグラスを使う料理（ハンバーグ・煮込み・オムライス）ではないようです",
+        message: `${demi.where}でデミグラスに触れていますが、写真はデミグラスを使う料理（ハンバーグ・煮込み・オムライス）ではないようです`,
       });
     }
   }
