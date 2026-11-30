@@ -13,10 +13,20 @@ const TARGET_RATIO = 4 / 5; // Instagramの縦長投稿比率
 const MAX_WIDTH = 1440;
 // Vercel Functionsのリクエストボディ上限（既定4.5MB）に対して十分な余裕を残すサイズ
 const MAX_BYTES = 3 * 1024 * 1024;
-// やりすぎ防止のため、補正の強さは固定の控えめな1プリセットのみ。調整UIは持たせない
-const BRIGHTNESS = 1.08;
-const CONTRAST = 1.12;
-const SATURATION = 1.25;
+// 「わざとらしく見えない」ことを最優先にした補正パラメータ。調整UIは持たせない。
+// 固定倍率で一律に掛けるのではなく、写真ごとの状態を測ってから「足りない分だけ」補う。
+//
+// 明るさ: 平均輝度がこれ未満の暗い写真だけを持ち上げる。すでに明るい写真には何もしない
+const EXPOSURE_TARGET = 0.48;
+// 明るさ: 平均輝度を持ち上げる量の上限（暗い店内写真でも、ここまでしか明るくしない）
+const EXPOSURE_MAX_LIFT = 0.08;
+// 明るさ: ガンマの下限。これより小さく（＝強く明るく）はしない
+const EXPOSURE_MIN_GAMMA = 0.82;
+// コントラスト: S字カーブの強さ（0=変化なし）。両端（真っ黒・真っ白）は動かさないので白飛び・黒つぶれしない
+const CONTRAST_AMOUNT = 0.22;
+// 鮮やかさ: くすんだ色ほど強く、もともと鮮やかな色（肉の赤、デミグラスの茶色）ほど弱く効かせる。
+// 一律に彩度を上げると、鮮やかな色が真っ先に不自然になるため
+const VIBRANCE = 0.2;
 
 export async function enhancePhoto(file: File): Promise<EnhancedImage> {
   const img = await loadImage(file);
@@ -84,48 +94,77 @@ function drawToCanvas(
   return canvas;
 }
 
-// 明るさ・コントラスト・彩度の補正をピクセル単位で自前計算する。
+// 明るさ・コントラスト・鮮やかさの補正をピクセル単位で自前計算する。
 // ctx.filterはiOS Safari 17未満では黙って無視され、加工が一切効かないため使わない
 function applyEnhancement(canvas: HTMLCanvasElement): void {
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("canvas_unsupported");
 
   const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-  const data = imageData.data;
-
-  for (let i = 0; i < data.length; i += 4) {
-    let r = data[i];
-    let g = data[i + 1];
-    let b = data[i + 2];
-
-    // brightness
-    r *= BRIGHTNESS;
-    g *= BRIGHTNESS;
-    b *= BRIGHTNESS;
-
-    // contrast（中間調128を軸に伸縮）
-    r = (r - 128) * CONTRAST + 128;
-    g = (g - 128) * CONTRAST + 128;
-    b = (b - 128) * CONTRAST + 128;
-
-    // saturation（輝度からの差を伸ばす。係数はCSS filterのsaturateと同じ）
-    const luma = 0.213 * r + 0.715 * g + 0.072 * b;
-    r = luma + (r - luma) * SATURATION;
-    g = luma + (g - luma) * SATURATION;
-    b = luma + (b - luma) * SATURATION;
-
-    data[i] = clamp255(r);
-    data[i + 1] = clamp255(g);
-    data[i + 2] = clamp255(b);
-  }
-
+  enhancePixels(imageData.data);
   ctx.putImageData(imageData, 0, 0);
 }
 
-function clamp255(value: number): number {
-  if (value < 0) return 0;
-  if (value > 255) return 255;
-  return value;
+// RGBA配列をその場で補正する。canvasに依存しない純粋な処理なので、単体で検証できるよう切り出している
+export function enhancePixels(data: Uint8ClampedArray): void {
+  const lut = buildToneCurve(measureMeanLuma(data));
+
+  for (let i = 0; i < data.length; i += 4) {
+    // 1. 明るさ＋コントラスト（チャンネルごとにトーンカーブを当てる）
+    let r = lut[data[i]];
+    let g = lut[data[i + 1]];
+    let b = lut[data[i + 2]];
+
+    // 2. 鮮やかさ（くすんだ色ほど強く、鮮やかな色ほど弱く）
+    const max = Math.max(r, g, b);
+    if (max > 0) {
+      const sat = (max - Math.min(r, g, b)) / max;
+      const boost = 1 + VIBRANCE * (1 - sat);
+      const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      r = luma + (r - luma) * boost;
+      g = luma + (g - luma) * boost;
+      b = luma + (b - luma) * boost;
+    }
+
+    data[i] = r;
+    data[i + 1] = g;
+    data[i + 2] = b;
+    // Uint8ClampedArrayへの代入は自動で0〜255に丸められる
+  }
+}
+
+// 写真全体の平均輝度（0〜1）。全画素を見る必要はないので間引いて測る
+function measureMeanLuma(data: Uint8ClampedArray): number {
+  const step = 4 * 16;
+  let sum = 0;
+  let count = 0;
+  for (let i = 0; i < data.length; i += step) {
+    sum += 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
+    count++;
+  }
+  return count > 0 ? sum / count / 255 : 0.5;
+}
+
+// 明るさ（ガンマ）とコントラスト（S字カーブ）を1本の対応表にまとめる。
+// どちらも 0→0、255→255 を動かさないので、白飛び・黒つぶれを新たに作らない
+function buildToneCurve(meanLuma: number): Float32Array {
+  const gamma = exposureGamma(meanLuma);
+  const lut = new Float32Array(256);
+  for (let v = 0; v < 256; v++) {
+    let x = Math.pow(v / 255, gamma);
+    const s = x * x * (3 - 2 * x); // smoothstep: 中間調の傾きを上げ、両端をなだらかにする
+    x = x + CONTRAST_AMOUNT * (s - x);
+    lut[v] = x * 255;
+  }
+  return lut;
+}
+
+// 暗い写真ほど明るく、すでに明るい写真には何もしない（gamma=1）
+function exposureGamma(meanLuma: number): number {
+  if (meanLuma >= EXPOSURE_TARGET || meanLuma <= 0.01) return 1;
+  const target = Math.min(EXPOSURE_TARGET, meanLuma + EXPOSURE_MAX_LIFT);
+  const gamma = Math.log(target) / Math.log(meanLuma);
+  return Math.max(EXPOSURE_MIN_GAMMA, Math.min(1, gamma));
 }
 
 async function canvasToJpegUnderLimit(canvas: HTMLCanvasElement, maxBytes: number): Promise<Blob> {
