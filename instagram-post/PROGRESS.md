@@ -43,27 +43,36 @@
 - `ANTHROPIC_API_KEY` 設定済み・動作確認済み
 - `BLOB_READ_WRITE_TOKEN` Blob Store接続済み（Public）
 - `CRON_SECRET` 設定済み
-- `IG_USER_ID` 未設定
-- `IG_ACCESS_TOKEN` 未設定
-- `RESEND_API_KEY` 未設定（写真プール機能のメール通知に必要、要Resend新規登録）
-- `RESEND_FROM_EMAIL` 未設定
-- `NOTIFY_EMAIL` 未設定（通知の送り先アドレス）
+- `IG_USER_ID` 設定済み（`17841426498082079` = steak_golot）
+- `IG_ACCESS_TOKEN` 設定済み（統合ログインのシステムユーザーアクセストークン、無期限）
+- `IG_TOKEN_IS_PERMANENT` = `true`（無期限トークンのため自動リフレッシュを無効化）
+- `IG_GRAPH_HOST` 未設定（既定の`graph.facebook.com`で正常動作するため設定不要）
+- `RESEND_API_KEY` 設定済み
+- `RESEND_FROM_EMAIL` 設定済み
+- `NOTIFY_EMAIL` 設定済み
 
-## 現在のブロッカー：Instagramアクセストークン未発行
-Meta for Developers登録の途中、Facebookアカウントが作成したばかりのため「普段使っていないデバイス」という
-Meta側のセキュリティ警告でブロックされている。PC・スマホ両方の端末で発生済み＝デバイス個別ではなく
-アカウント自体の信頼度不足が原因。
+## Instagram連携（2026-11-30 完了・投稿成功済み）
+Meta for Developersへの登録を阻んでいた「普段使っていないデバイス」の警告は、Facebookアカウントを
+数か月寝かせたことで解消した（アカウントの利用実績不足が原因だったと考えられる）。
 
-- 対処法: 既存の古いFacebookアカウントがあればそちらを使うのが最速。なければ、プロフィール整備・友達追加・
-  毎日の通常利用を1〜2週間続けてアカウントを育てる
-- Instagram側は既にプロアカウント（ビジネス/クリエイター）化済み
-- developers.facebook.comへの再アクセスは信頼度が上がるまで控えるのが良い
+現在の構成:
+
+- アプリ名: **golot-post**（Meta for Developers）／ビジネスポートフォリオ「盛岡市　熟成肉のステーキ　Golot」
+- 認証方式: **統合ログイン（システムユーザーアクセストークン）**。Metaが新規アプリでの
+  「Instagramログイン方式」を廃止したため、これしか選べない。トークンは**無期限**
+- APIホスト: **`graph.facebook.com`**（`graph.instagram.com`は401になる。`/api/ig-check`で検証済み）
+- Instagramアカウント: `steak_golot`（Instagramテスターとして承認済み）
+- アプリのURL: **https://my-first-project-beta-sandy.vercel.app**
+  （Vercelプロジェクト名は`my-first-project`。`golot-post`ではないので注意）
+
+発行手順でつまずいた点は README.md の「Instagramアクセストークンの発行手順とつまずきやすいポイント」
+に記録済み。特に、認証ポップアップがループする場合はSafariの「サイト越えトラッキングを防ぐ」が原因。
+
+接続確認は `/api/ig-check` をアプリにログインした状態で開く（`recommendedHost`が使うべきホスト）。
 
 ## 次にやること
-1. **Resendの登録**: resend.comでアカウント作成し、`RESEND_API_KEY`を発行。ドメイン未認証なら
-   `RESEND_FROM_EMAIL=onboarding@resend.dev`で暫定運用可。`NOTIFY_EMAIL`にオーナーの受信用アドレスを設定
-2. Vercelに上記3つの環境変数を設定し、`/pool`画面から実際に写真を追加→`/api/auto-draft`を手動で
-   （`curl`等でCRON_SECRET付きで）叩いて一連の動作（下書き作成→メール受信→`/draft/[token]`で確認・投稿）
-   を一度通しで検証する
-3. Instagramアクセストークンの発行（下記ブロッカー参照）が解消し次第、実際にInstagramへの投稿まで検証
-4. 時刻をデフォルト以外にしたい場合はcron-job.org等の外部Cron設定（任意）
+1. 写真プール（`/pool`）に写真をためて、毎晩23時の自動下書き→メール通知→`/draft/[token]`からの
+   承認投稿という半自動フローを一度通しで検証する（手動投稿フローは検証済み）
+2. 時刻をデフォルト（23:00 JST）以外にしたい場合はcron-job.org等の外部Cron設定（任意・README参照）
+3. キャプションの文面は実際の投稿を見ながら`lib/caption.ts`の`STORE_FACTS`・`WRITING_ANGLES`・
+   `MEAT_KNOWLEDGE`を育てていく
