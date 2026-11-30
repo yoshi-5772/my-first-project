@@ -1,11 +1,20 @@
-import Anthropic from "@anthropic-ai/sdk";
+import type Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
 import { checkCaption, type CaptionIssue } from "./captionCheck";
+import {
+  CLAUDE_MAX_TOKENS,
+  CLAUDE_MODEL,
+  FALLBACK_BETA,
+  createClaudeClient,
+  logClaudeError,
+  logClaudeUsage,
+} from "./claude";
 import { DISH_CATEGORIES, DISH_LABELS, type DishInfo } from "./dish";
 import { findMeatKnowledge } from "./meatKnowledge";
 import { describeNoteCondition, type StoreNote } from "./storeNoteModel";
 import { getActiveStoreNotes } from "./storeNotes";
+import { buildStyleSection, getStyleProfile, type StyleProfile } from "./styleProfile";
 
 // キャプション生成・短縮のロジック本体。
 // 手動投稿フロー（/api/generate-caption, /api/shorten-caption）と
@@ -26,10 +35,6 @@ export interface ShortenResult {
   caption_en: string;
 }
 
-// 写真の見分けと文章の質を上げるため、上位のモデルを使う
-const MODEL = "claude-opus-5-5";
-// このモデルは考えてから答える（考える分もここに含まれる）ため、返答だけを想定した小さな値にしない
-const MAX_TOKENS = 16000;
 // 回答の質と待ち時間・料金のバランス。生成はこのモデルの標準（medium）、短縮は単純作業なのでlow
 const GENERATE_EFFORT = "medium";
 const SHORTEN_EFFORT = "low";
@@ -57,13 +62,18 @@ export async function generateCaption(
   mediaType: string,
   keyword: string,
 ): Promise<CaptionResult | null> {
-  const client = new Anthropic({ apiKey });
+  const client = createClaudeClient(apiKey);
   const notes = await getActiveStoreNotes().catch((err) => {
     // メモが読めなくてもキャプション自体は作れるので、メモなしで続ける
     console.error("[caption] failed to load store notes", err);
     return [] as StoreNote[];
   });
-  const prompt = buildCaptionPrompt(keyword, notes);
+  const style = await getStyleProfile().catch((err) => {
+    // 書き方の傾向が読めなくてもキャプション自体は作れるので、なしで続ける
+    console.error("[caption] failed to load style profile", err);
+    return null as StyleProfile | null;
+  });
+  const prompt = buildCaptionPrompt(keyword, notes, style);
 
   const first = await requestCaption(client, imageBase64, mediaType, prompt);
   if (!first) return null;
@@ -102,17 +112,17 @@ export async function shortenCaption(
   captionJa: string,
   captionEn: string,
 ): Promise<ShortenResult | null> {
-  const client = new Anthropic({ apiKey });
+  const client = createClaudeClient(apiKey);
   try {
     const message = await client.beta.messages.parse({
-      model: MODEL,
-      max_tokens: MAX_TOKENS,
-      betas: ["server-side-fallback-2026-07-01"],
+      model: CLAUDE_MODEL,
+      max_tokens: CLAUDE_MAX_TOKENS,
+      betas: [FALLBACK_BETA],
       fallbacks: "default",
       output_config: { effort: SHORTEN_EFFORT, format: betaZodOutputFormat(ShortenSchema) },
       messages: [{ role: "user", content: buildShortenPrompt(captionJa, captionEn) }],
     });
-    logUsage("shorten", message);
+    logClaudeUsage("shorten", message);
     if (message.stop_reason === "refusal" || message.stop_reason === "max_tokens") {
       console.error("[caption] shorten stopped", message.stop_reason);
       return null;
@@ -121,7 +131,7 @@ export async function shortenCaption(
     if (!out || !out.caption_ja.trim() || !out.caption_en.trim()) return null;
     return { caption_ja: out.caption_ja.trim(), caption_en: out.caption_en.trim() };
   } catch (err) {
-    logApiError("shorten", err);
+    logClaudeError("shorten", err);
     return null;
   }
 }
@@ -134,10 +144,9 @@ async function requestCaption(
 ): Promise<CaptionOutput | null> {
   try {
     const message = await client.beta.messages.parse({
-      model: MODEL,
-      max_tokens: MAX_TOKENS,
-      // 安全確認でまれに断られた場合に、自動で別のモデルが引き継ぐ設定
-      betas: ["server-side-fallback-2026-07-01"],
+      model: CLAUDE_MODEL,
+      max_tokens: CLAUDE_MAX_TOKENS,
+      betas: [FALLBACK_BETA],
       fallbacks: "default",
       output_config: { effort: GENERATE_EFFORT, format: betaZodOutputFormat(CaptionSchema) },
       messages: [
@@ -153,7 +162,7 @@ async function requestCaption(
         },
       ],
     });
-    logUsage("generate", message);
+    logClaudeUsage("generate", message);
     if (message.stop_reason === "refusal" || message.stop_reason === "max_tokens") {
       console.error("[caption] generate stopped", message.stop_reason);
       return null;
@@ -162,7 +171,7 @@ async function requestCaption(
     if (!out) return null;
     return normalizeOutput(out);
   } catch (err) {
-    logApiError("generate", err);
+    logClaudeError("generate", err);
     return null;
   }
 }
@@ -196,21 +205,6 @@ function toImageMediaType(mediaType: string): ImageMediaType {
   return (allowed as string[]).includes(mediaType) ? (mediaType as ImageMediaType) : "image/jpeg";
 }
 
-// 1回あたりの料金を後から確かめられるよう、使ったトークン数をログ（Vercelのログ）に残す
-function logUsage(kind: string, message: Anthropic.Beta.BetaMessage) {
-  console.info(
-    `[caption] ${kind} model=${message.model} input=${message.usage.input_tokens} output=${message.usage.output_tokens}`,
-  );
-}
-
-function logApiError(kind: string, err: unknown) {
-  if (err instanceof Anthropic.APIError) {
-    console.error(`[caption] ${kind} api error`, err.status, err.message);
-  } else {
-    console.error(`[caption] ${kind} failed`, err);
-  }
-}
-
 // 毎回似た文章にならないよう、リクエストごとに書き口を1つ選んで指示する
 const WRITING_ANGLES = [
   "焼ける音や立ちのぼる香りなど、五感に訴える描写を軸にする",
@@ -222,7 +216,7 @@ const WRITING_ANGLES = [
   "ひと口目にどんな感覚が広がるかを想像させる書き方にする",
 ];
 
-function buildCaptionPrompt(keyword: string, notes: StoreNote[]): string {
+function buildCaptionPrompt(keyword: string, notes: StoreNote[], style: StyleProfile | null): string {
   const angle = WRITING_ANGLES[Math.floor(Math.random() * WRITING_ANGLES.length)];
   const base = `これは飲食店のInstagram投稿用の写真です。このキャプションは個人の感想や日記ではなく、
 **お店の公式アカウントからお客様に向けて発信するもの**です。以下の点を守って書いてください。
@@ -250,6 +244,8 @@ function buildCaptionPrompt(keyword: string, notes: StoreNote[]): string {
 - 一文だけの短いキャプションでもよい。長さも毎回変えてよい
 
 ${buildNotesSection(notes)}
+
+${buildStyleSection(style)}
 
 ハッシュタグ（ちょうど5個、日本語と英語を混ぜる）は以下のルールを必ず守ること:
 - 1個は店舗の所在地（岩手県盛岡市）に関するタグを必ず入れる。表記は「#盛岡」「#岩手」「#盛岡グルメ」

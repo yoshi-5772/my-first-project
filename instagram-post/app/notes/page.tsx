@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import StyleSection from "@/components/StyleSection";
 import { DISH_CATEGORIES, DISH_LABELS, type DishCategory } from "@/lib/dish";
 import {
   NOTE_CONDITION_MAX,
@@ -147,7 +148,7 @@ export default function NotesPage() {
 
         <p className="text-sm text-neutral-600 px-1">
           AIがキャプションを書くときに使ってよい、お店の情報です。新メニューや季節の仕入れ、お知らせなどを
-          ここに足すと、次のキャプションから反映されます。
+          ここに足すと、次のキャプションから反映されます。いちばん下では、過去の投稿からお店らしい書き方を学ばせることもできます。
         </p>
 
         <section className="bg-card rounded-2xl shadow-sm p-5 space-y-4">
@@ -342,6 +343,8 @@ export default function NotesPage() {
             })}
           </ul>
         </section>
+
+        <StyleSection />
       </div>
     </main>
   );

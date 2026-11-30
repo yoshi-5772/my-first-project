@@ -9,9 +9,11 @@
 // 合わないトークンだった場合は環境変数 IG_GRAPH_HOST で切り替える
 // （どちらが正しいかは `/api/ig-check` を開くと両方試して判定できる）。
 // APIバージョンはMetaが数年で廃止するため、環境変数 IG_GRAPH_VERSION で上書きできるようにしている
+import { recordAppPublished } from "./appPublished";
+
 const GRAPH_HOST = process.env.IG_GRAPH_HOST || "graph.facebook.com";
 const GRAPH_VERSION = process.env.IG_GRAPH_VERSION || "v23.0";
-const GRAPH_BASE = `https://${GRAPH_HOST}/${GRAPH_VERSION}`;
+export const GRAPH_BASE = `https://${GRAPH_HOST}/${GRAPH_VERSION}`;
 const POLL_INTERVAL_MS = 2000;
 const POLL_TIMEOUT_MS = 30000;
 
@@ -58,6 +60,10 @@ export async function publishToInstagram(
     }
 
     const permalink = await fetchPermalink(publishJson.id, accessToken);
+    // 過去の投稿の分析で「アプリが書いた投稿」を手本から外すための記録。失敗しても投稿自体は成功している
+    await recordAppPublished(publishJson.id, permalink).catch((err) =>
+      console.error("[instagram] failed to record app-published media", err),
+    );
     return { ok: true, mediaId: publishJson.id, permalink };
   } catch (err) {
     console.error("[instagram] request failed", err);
