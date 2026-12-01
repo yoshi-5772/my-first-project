@@ -12,6 +12,8 @@ const NOTES_PATH = "settings/store-notes.json";
 
 interface StoredNotes {
   notes: StoreNote[];
+  /** 下の ADDED_NOTES のうち、すでに追加済みのもののid（削除されても復活させないための記録） */
+  appliedAddedIds?: string[];
 }
 
 const DEMI = ["hamburg", "stew", "omurice"] as DishCategory[];
@@ -40,18 +42,54 @@ const DEFAULT_NOTES: StoreNote[] = [
   seed("default-bento", "お弁当も承っている", ["bento"]),
 ];
 
+// お店の人に頼まれて、プログラムの側から追加したメモ。
+// 保存済みのメモにまだ入っていなければ、1回だけ先頭に追加する。追加したものは appliedAddedIds に記録し、
+// その後お店の人が編集・削除しても上書き・復活させない（普通のメモと同じ扱いになる）
+const ADDED_NOTES: StoreNote[] = [
+  {
+    ...seed(
+      "added-rossini",
+      "ロッシーニは、フォアグラを重ね、トリュフを使ったペリグーソースで仕上げている",
+      ["steak"],
+      "フォアグラが乗っているときだけ",
+    ),
+    always: true,
+    updatedAt: "2026-12-01T00:00:00.000Z",
+  },
+];
+
 function seed(id: string, text: string, dishes: DishCategory[], extraCondition = ""): StoreNote {
   return { id, text, dishes, extraCondition, always: false, until: null, enabled: true, updatedAt: SEEDED_AT };
 }
 
 export async function getStoreNotes(): Promise<StoreNote[]> {
   const data = await getJson<StoredNotes>(NOTES_PATH);
-  if (!data || !Array.isArray(data.notes)) return DEFAULT_NOTES;
-  return data.notes.filter(isValidNote);
+  const { notes, needsSave } = mergeAddedNotes(data);
+  if (needsSave) {
+    // 追加したことを記録しておく。保存に失敗しても今回は追加済みの一覧を使い、次回また試す
+    await saveStoreNotes(notes).catch((err) => console.error("[notes] failed to save added notes", err));
+  }
+  return notes;
+}
+
+// 保存済みのメモに、まだ追加していない ADDED_NOTES を足す（保存はしない純粋な処理）
+export function mergeAddedNotes(data: StoredNotes | null): { notes: StoreNote[]; needsSave: boolean } {
+  // 一度も保存していない場合は、初期内容＋追加メモをそのまま使う（保存されたときに追加済みとして記録される）
+  if (!data || !Array.isArray(data.notes)) return { notes: [...ADDED_NOTES, ...DEFAULT_NOTES], needsSave: false };
+  const saved = data.notes.filter(isValidNote);
+  const applied = new Set(data.appliedAddedIds ?? []);
+  const missing = ADDED_NOTES.filter((n) => !applied.has(n.id) && !saved.some((s) => s.id === n.id));
+  const unrecorded = ADDED_NOTES.some((n) => !applied.has(n.id));
+  return { notes: [...missing, ...saved], needsSave: unrecorded };
 }
 
 export async function saveStoreNotes(notes: StoreNote[]): Promise<void> {
-  await putJson(NOTES_PATH, { notes } satisfies StoredNotes);
+  // 保存される一覧は必ず getStoreNotes（追加メモを含めた一覧）をもとに作られるので、
+  // この時点で ADDED_NOTES はすべて「追加済み」として記録してよい
+  await putJson(NOTES_PATH, {
+    notes,
+    appliedAddedIds: ADDED_NOTES.map((n) => n.id),
+  } satisfies StoredNotes);
 }
 
 // キャプション生成に使うメモ（有効で、期限切れでないもの）

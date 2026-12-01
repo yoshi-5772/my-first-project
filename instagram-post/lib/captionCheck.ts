@@ -20,6 +20,7 @@ export interface CaptionIssue {
     | "cheap_word"
     | "origin_brand"
     | "cut_name"
+    | "vague_word"
     | "charcoal"
     | "demi_glace"
     | "hashtag_count"
@@ -30,6 +31,9 @@ export interface CaptionIssue {
 }
 
 // 安売りに聞こえる言葉（このお店は値段の安さで選ばれたいわけではない）
+// お店の人が「自分は言わない」と言った、雰囲気でぼかす言い方。ソースなどは名前や中身で書く
+const VAGUE_WORDS = ["艶やか", "つややか", "glossy"];
+
 const CHEAP_WORDS = ["絶品", "激安", "お得", "コスパ", "格安", "破格", "cheap", "bargain", "affordable"];
 
 // 産地・銘柄（仕入れが日によって変わるため書かない）
@@ -129,6 +133,14 @@ export function checkCaption(input: CaptionCheckInput): CaptionIssue[] {
     issues.push({
       code: "origin_brand",
       message: `${brand.where}に産地・銘柄が入っています（${brand.hits.join("・")}）。仕入れは日によって変わります`,
+    });
+  }
+
+  const vague = find(VAGUE_WORDS);
+  if (vague.hits.length > 0) {
+    issues.push({
+      code: "vague_word",
+      message: `${vague.where}に、お店では使わない言い方が入っています（${vague.hits.join("・")}）。ソースなどは名前や使っている食材で書きます`,
     });
   }
 
